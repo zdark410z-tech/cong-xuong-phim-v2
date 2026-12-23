@@ -11,6 +11,10 @@ const GEMINI_KEYS = parseKeys(process.env.GEMINI_KEYS);
 const GROQ_KEYS = parseKeys(process.env.GROQ_KEYS);
 const OPENROUTER_KEYS = parseKeys(process.env.OPENROUTER_KEYS);
 
+console.log(
+  `Đã nạp key -> Gemini: ${GEMINI_KEYS.length}, Groq: ${GROQ_KEYS.length}, OpenRouter: ${OPENROUTER_KEYS.length}`
+);
+
 if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
   console.error("Thiếu SUPABASE_URL hoặc SUPABASE_SERVICE_KEY");
   process.exit(1);
@@ -35,18 +39,20 @@ async function sbFetch(path, options = {}) {
   return text ? JSON.parse(text) : null;
 }
 
-async function logFailover(provider, reason, episodeId = null) {
+async function logFailover(stage, httpStatus, fromModel, toModel, episodeId = null) {
   try {
     await sbFetch("failover_logs", {
       method: "POST",
       body: JSON.stringify({
-        provider,
-        reason: String(reason).slice(0, 500),
         episode_id: episodeId,
+        stage,
+        http_status: Number(httpStatus) || 0,
+        from_model: fromModel,
+        to_model: toModel,
       }),
     });
   } catch (e) {
-    console.warn("Không ghi được failover_logs:", e.message);
+    console.warn("Bỏ qua lỗi ghi failover_logs:", e.message);
   }
 }
 
@@ -60,12 +66,17 @@ async function callGemini(prompt, key) {
       generationConfig: { responseMimeType: "application/json" },
     }),
   });
-  if (!res.ok) throw new Error(`Gemini ${res.status}: ${await res.text()}`);
+  if (!res.ok) {
+    const msg = await res.text();
+    const err = new Error(`Gemini ${res.status}: ${msg.slice(0, 200)}`);
+    err.status = res.status;
+    throw err;
+  }
   const data = await res.json();
   return data.candidates?.[0]?.content?.parts?.[0]?.text || "";
 }
 
-async function callOpenAICompat(url, model, prompt, key) {
+async function callOpenAICompat(url, model, prompt, key, name) {
   const res = await fetch(url, {
     method: "POST",
     headers: {
@@ -78,23 +89,43 @@ async function callOpenAICompat(url, model, prompt, key) {
       temperature: 0.4,
     }),
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+  if (!res.ok) {
+    const msg = await res.text();
+    const err = new Error(`${name} ${res.status}: ${msg.slice(0, 200)}`);
+    err.status = res.status;
+    throw err;
+  }
   const data = await res.json();
   return data.choices?.[0]?.message?.content || "";
 }
 
-async function callWithFailover(providerOrder, prompt, episodeId) {
-  for (const p of providerOrder) {
+async function callWithFailover(providerOrder, prompt, episodeId, stage = "script") {
+  const errors = [];
+  for (let i = 0; i < providerOrder.length; i++) {
+    const p = providerOrder[i];
+    const nextP = providerOrder[i + 1] || "none";
+
     if (p === "gemini") {
+      if (GEMINI_KEYS.length === 0) {
+        errors.push("gemini: chưa có key trong GitHub Secrets");
+        continue;
+      }
       for (const k of GEMINI_KEYS) {
         try {
           return { provider: "gemini", text: await callGemini(prompt, k) };
         } catch (e) {
-          await logFailover("gemini", e.message, episodeId);
+          console.error("[LỖI GEMINI]", e.message);
+          errors.push(e.message);
+          await logFailover(stage, e.status || 0, "gemini-2.0-flash", nextP, episodeId);
         }
       }
     }
+
     if (p === "groq") {
+      if (GROQ_KEYS.length === 0) {
+        errors.push("groq: chưa có key trong GitHub Secrets");
+        continue;
+      }
       for (const k of GROQ_KEYS) {
         try {
           return {
@@ -103,15 +134,23 @@ async function callWithFailover(providerOrder, prompt, episodeId) {
               "https://api.groq.com/openai/v1/chat/completions",
               "llama-3.3-70b-versatile",
               prompt,
-              k
+              k,
+              "Groq"
             ),
           };
         } catch (e) {
-          await logFailover("groq", e.message, episodeId);
+          console.error("[LỖI GROQ]", e.message);
+          errors.push(e.message);
+          await logFailover(stage, e.status || 0, "llama-3.3-70b-versatile", nextP, episodeId);
         }
       }
     }
+
     if (p === "openrouter") {
+      if (OPENROUTER_KEYS.length === 0) {
+        errors.push("openrouter: chưa có key trong GitHub Secrets");
+        continue;
+      }
       for (const k of OPENROUTER_KEYS) {
         try {
           return {
@@ -120,16 +159,25 @@ async function callWithFailover(providerOrder, prompt, episodeId) {
               "https://openrouter.ai/api/v1/chat/completions",
               "meta-llama/llama-3.3-70b-instruct:free",
               prompt,
-              k
+              k,
+              "OpenRouter"
             ),
           };
         } catch (e) {
-          await logFailover("openrouter", e.message, episodeId);
+          console.error("[LỖI OPENROUTER]", e.message);
+          errors.push(e.message);
+          await logFailover(
+            stage,
+            e.status || 0,
+            "meta-llama/llama-3.3-70b-instruct:free",
+            nextP,
+            episodeId
+          );
         }
       }
     }
   }
-  throw new Error("Tất cả API AI đều thất bại hoặc hết key.");
+  throw new Error("Tất cả API AI đều thất bại: " + errors.join(" | "));
 }
 
 function safeParseJson(text) {
@@ -157,9 +205,13 @@ async function main() {
 
     console.log(`Đang xử lý Chương ${ep.chapter_no}: ${ep.title}`);
 
-    // 1. Sinh phân cảnh bằng Gemini (dự phòng Groq -> OpenRouter)
     const scriptPrompt = `Bạn là đạo diễn phim hoạt hình. Hãy chuyển chương truyện sau thành JSON gồm mảng "scenes" (3-5 cảnh). Mỗi cảnh có: "scene_no", "setting", "action", "dialogue", "visual_prompt". Chỉ trả về JSON thuần.\n\nTiêu đề: ${ep.title}\nNội dung:\n${ep.raw_text.slice(0, 8000)}`;
-    const draft = await callWithFailover(["gemini", "groq", "openrouter"], scriptPrompt, ep.id);
+    const draft = await callWithFailover(
+      ["gemini", "groq", "openrouter"],
+      scriptPrompt,
+      ep.id,
+      "script"
+    );
 
     let scenesJson;
     try {
@@ -168,7 +220,6 @@ async function main() {
       scenesJson = { raw_output: draft.text, writer: draft.provider };
     }
 
-    // 2. Hội đồng 3 giám khảo chấm chéo (tránh tự chấm)
     const judgePrompt = `Chấm điểm kịch bản phân cảnh sau theo thang 1.0 đến 5.0 (cần > 3.0 để đạt). Chỉ trả về JSON thuần: {"score": 4.2, "comment": "nhận xét ngắn bằng tiếng Việt"}\n\nKịch bản:\n${JSON.stringify(scenesJson).slice(0, 6000)}`;
 
     const judges = [
@@ -180,7 +231,7 @@ async function main() {
     const scores = [];
     for (const order of judges) {
       try {
-        const res = await callWithFailover(order, judgePrompt, ep.id);
+        const res = await callWithFailover(order, judgePrompt, ep.id, "judge");
         const parsed = safeParseJson(res.text);
         if (typeof parsed.score === "number") scores.push(parsed.score);
       } catch (e) {
@@ -195,7 +246,6 @@ async function main() {
 
     const newStatus = avgScore > 3.0 ? "APPROVED" : "REVIEW";
 
-    // 3. Lưu kết quả vào Supabase
     await sbFetch(`episodes?id=eq.${ep.id}`, {
       method: "PATCH",
       body: JSON.stringify({
