@@ -11,6 +11,14 @@ const GEMINI_KEYS = parseKeys(process.env.GEMINI_KEYS);
 const GROQ_KEYS = parseKeys(process.env.GROQ_KEYS);
 const OPENROUTER_KEYS = parseKeys(process.env.OPENROUTER_KEYS);
 
+const GEMINI_MODELS = ["gemini-3.0-flash", "gemini-2.5-flash"];
+const GROQ_MODELS = ["llama-3.1-8b-instant", "openai/gpt-oss-120b"];
+const OPENROUTER_MODELS = [
+  "meta-llama/llama-3.3-70b-instruct",
+  "google/gemini-2.5-flash",
+  "openrouter/free",
+];
+
 console.log(
   `Đã nạp key -> Gemini: ${GEMINI_KEYS.length}, Groq: ${GROQ_KEYS.length}, OpenRouter: ${OPENROUTER_KEYS.length}`
 );
@@ -56,8 +64,8 @@ async function logFailover(stage, httpStatus, fromModel, toModel, episodeId = nu
   }
 }
 
-async function callGemini(prompt, key) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${key}`;
+async function callGemini(prompt, key, model) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -68,7 +76,7 @@ async function callGemini(prompt, key) {
   });
   if (!res.ok) {
     const msg = await res.text();
-    const err = new Error(`Gemini ${res.status}: ${msg.slice(0, 200)}`);
+    const err = new Error(`Gemini (${model}) ${res.status}: ${msg.slice(0, 200)}`);
     err.status = res.status;
     throw err;
   }
@@ -91,7 +99,7 @@ async function callOpenAICompat(url, model, prompt, key, name) {
   });
   if (!res.ok) {
     const msg = await res.text();
-    const err = new Error(`${name} ${res.status}: ${msg.slice(0, 200)}`);
+    const err = new Error(`${name} (${model}) ${res.status}: ${msg.slice(0, 200)}`);
     err.status = res.status;
     throw err;
   }
@@ -107,72 +115,72 @@ async function callWithFailover(providerOrder, prompt, episodeId, stage = "scrip
 
     if (p === "gemini") {
       if (GEMINI_KEYS.length === 0) {
-        errors.push("gemini: chưa có key trong GitHub Secrets");
+        errors.push("gemini: chưa có key");
         continue;
       }
-      for (const k of GEMINI_KEYS) {
-        try {
-          return { provider: "gemini", text: await callGemini(prompt, k) };
-        } catch (e) {
-          console.error("[LỖI GEMINI]", e.message);
-          errors.push(e.message);
-          await logFailover(stage, e.status || 0, "gemini-2.0-flash", nextP, episodeId);
+      for (const model of GEMINI_MODELS) {
+        for (const k of GEMINI_KEYS) {
+          try {
+            return { provider: "gemini", text: await callGemini(prompt, k, model) };
+          } catch (e) {
+            console.error("[LỖI GEMINI]", e.message);
+            errors.push(e.message);
+            await logFailover(stage, e.status || 0, model, nextP, episodeId);
+          }
         }
       }
     }
 
     if (p === "groq") {
       if (GROQ_KEYS.length === 0) {
-        errors.push("groq: chưa có key trong GitHub Secrets");
+        errors.push("groq: chưa có key");
         continue;
       }
-      for (const k of GROQ_KEYS) {
-        try {
-          return {
-            provider: "groq",
-            text: await callOpenAICompat(
-              "https://api.groq.com/openai/v1/chat/completions",
-              "llama-3.3-70b-versatile",
-              prompt,
-              k,
-              "Groq"
-            ),
-          };
-        } catch (e) {
-          console.error("[LỖI GROQ]", e.message);
-          errors.push(e.message);
-          await logFailover(stage, e.status || 0, "llama-3.3-70b-versatile", nextP, episodeId);
+      for (const model of GROQ_MODELS) {
+        for (const k of GROQ_KEYS) {
+          try {
+            return {
+              provider: "groq",
+              text: await callOpenAICompat(
+                "https://api.groq.com/openai/v1/chat/completions",
+                model,
+                prompt,
+                k,
+                "Groq"
+              ),
+            };
+          } catch (e) {
+            console.error("[LỖI GROQ]", e.message);
+            errors.push(e.message);
+            await logFailover(stage, e.status || 0, model, nextP, episodeId);
+          }
         }
       }
     }
 
     if (p === "openrouter") {
       if (OPENROUTER_KEYS.length === 0) {
-        errors.push("openrouter: chưa có key trong GitHub Secrets");
+        errors.push("openrouter: chưa có key");
         continue;
       }
-      for (const k of OPENROUTER_KEYS) {
-        try {
-          return {
-            provider: "openrouter",
-            text: await callOpenAICompat(
-              "https://openrouter.ai/api/v1/chat/completions",
-              "meta-llama/llama-3.3-70b-instruct:free",
-              prompt,
-              k,
-              "OpenRouter"
-            ),
-          };
-        } catch (e) {
-          console.error("[LỖI OPENROUTER]", e.message);
-          errors.push(e.message);
-          await logFailover(
-            stage,
-            e.status || 0,
-            "meta-llama/llama-3.3-70b-instruct:free",
-            nextP,
-            episodeId
-          );
+      for (const model of OPENROUTER_MODELS) {
+        for (const k of OPENROUTER_KEYS) {
+          try {
+            return {
+              provider: "openrouter",
+              text: await callOpenAICompat(
+                "https://openrouter.ai/api/v1/chat/completions",
+                model,
+                prompt,
+                k,
+                "OpenRouter"
+              ),
+            };
+          } catch (e) {
+            console.error("[LỖI OPENROUTER]", e.message);
+            errors.push(e.message);
+            await logFailover(stage, e.status || 0, model, nextP, episodeId);
+          }
         }
       }
     }
