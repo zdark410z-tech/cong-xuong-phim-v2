@@ -1,0 +1,79 @@
+name: Viet Truyen Tu Dong
+on:
+  schedule:
+    - cron: '30 */6 * * *'
+  workflow_dispatch:
+concurrency: viet-truyen
+jobs:
+  viet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Viet chuong moi
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          GEMINI_KEYS: ${{ secrets.GEMINI_KEYS }}
+          GROQ_KEYS: ${{ secrets.GROQ_KEYS }}
+          OPENROUTER_KEYS: ${{ secrets.OPENROUTER_KEYS }}
+          BAM_TAY: ${{ github.event_name == 'workflow_dispatch' }}
+          BO_TRUYEN: kts_mot_mau
+        run: |
+          cat > viet.mjs <<'EOF'
+          const E = process.env, SID = E.BO_TRUYEN, K = E.SUPABASE_SERVICE_KEY;
+          async function db(path, body) {
+            const r = await fetch(E.SUPABASE_URL + '/rest/v1/' + path, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
+              headers: { apikey: K, Authorization: 'Bearer ' + K, 'Content-Type': 'application/json', Prefer: 'return=representation' } });
+            if (!r.ok) throw new Error('Supabase ' + r.status + ' ' + await r.text());
+            return r.json();
+          }
+          const NCC = { gemini: 'https://generativelanguage.googleapis.com/v1beta/openai', groq: 'https://api.groq.com/openai/v1', openrouter: 'https://openrouter.ai/api/v1' };
+          async function dsModel(p, key) {
+            if (p === 'openrouter') return ['openrouter/free'];
+            const r = await fetch(NCC[p] + '/models', { headers: { Authorization: 'Bearer ' + key } });
+            if (!r.ok) return [];
+            const ids = (await r.json()).data.map(m => m.id.replace('models/', ''));
+            const hop = p === 'gemini' ? ids.filter(i => /^gemini.*flash/.test(i) && !/image|tts|audio|live|embed/.test(i)).sort().reverse()
+              : ids.filter(i => /gpt-oss-120b|llama.*70b|qwen|kimi/.test(i) && !/guard|whisper/.test(i));
+            return hop.slice(0, 4);
+          }
+          async function ai(prompt, thuTu) {
+            for (const p of thuTu) {
+              for (const key of (E[p.toUpperCase() + '_KEYS'] || '').split(/[,\n]/).map(x => x.trim()).filter(Boolean)) {
+                for (const model of await dsModel(p, key)) {
+                  const r = await fetch(NCC[p] + '/chat/completions', { method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }] }) });
+                  const t = r.ok && (await r.json()).choices?.[0]?.message?.content;
+                  if (t) { console.log('Dung', p, model); return { t, p, model }; }
+                  console.log('Loi', p, model, r.status);
+                }
+              }
+            }
+            throw new Error('Het khoa hoac het han muc');
+          }
+          const ds = await db(`episodes?series_id=eq.${SID}&select=chapter_no,title,status,raw_text&order=chapter_no.desc`);
+          if (E.BAM_TAY !== 'true' && ds.filter(x => x.status === 'RAW').length >= 2) { console.log('Con chuong cho xu ly, chua viet them'); process.exit(0); }
+          const [sotay] = await db(`bibles?series_id=eq.${SID}&order=created_at.desc&limit=1`);
+          const so = (ds[0]?.chapter_no || 0) + 1;
+          const de = `Bạn là tiểu thuyết gia. Viết CHƯƠNG ${so} bằng tiếng Việt, khoảng 1200 đến 1500 chữ, giàu hình ảnh điện ảnh, nhiều hành động, ít độc thoại.
+          SỔ TAY GỐC: ${JSON.stringify([sotay?.content_bible, sotay?.visual_bible])}
+          CÁC CHƯƠNG TRƯỚC: ${ds.slice(0, 30).reverse().map(x => x.chapter_no + '. ' + x.title).join('; ')}
+          HAI CHƯƠNG GẦN NHẤT: ${ds.slice(0, 2).reverse().map(x => (x.raw_text || '').slice(0, 7000)).join('\n---\n')}
+          Viết tiếp liền mạch, không lặp lại. Dòng đầu chỉ ghi tên chương, sau đó là nội dung.`;
+          let bai = await ai(de, ['gemini', 'groq', 'openrouter']);
+          const khac = ['groq', 'openrouter', 'gemini'].filter(p => p !== bai.p).concat(bai.p);
+          async function cham(t) {
+            const c = await ai(`Chấm chương truyện theo thang 5 về độ hấp dẫn, khớp sổ tay, không sao chép tác phẩm khác. SỔ TAY: ${JSON.stringify(sotay?.content_bible)}\nCHƯƠNG: ${t}\nChỉ trả JSON {"diem":4,"gop_y":"lỗi cụ thể"}`, khac);
+            try { return { ...JSON.parse(c.t.match(/\{[\s\S]*\}/)[0]), model: c.model }; } catch { return { diem: null, gop_y: 'Không đọc được điểm', model: c.model }; }
+          }
+          let nx = await cham(bai.t);
+          if (nx.diem !== null && nx.diem <= 3) { bai = await ai(`${de}\nBản nháp: ${bai.t}\nSửa đúng các lỗi: ${nx.gop_y}`, ['gemini', 'groq', 'openrouter']); nx = await cham(bai.t); }
+          const dong = bai.t.trim().split('\n');
+          const ten = dong[0].replace(/^[#*\s]*(Chương\s*\d+\s*[:.-]?)?\s*/i, '').replace(/\*/g, '').slice(0, 100) || 'Chương ' + so;
+          const [moi] = await db('episodes', { series_id: SID, chapter_no: so, episode_no: Math.ceil(so / 10), title: ten, raw_text: dong.slice(1).join('\n').trim(), status: 'RAW' });
+          if (nx.diem !== null) await db('reviews', { episode_id: moi.id, round: 1, judge_role: 'Biên tập truyện', judge_model: nx.model, score: Math.min(5, Number(nx.diem)), notes: String(nx.gop_y) });
+          console.log('Da viet chuong', so, ten, 'diem', nx.diem);
+          EOF
+          node viet.mjs
