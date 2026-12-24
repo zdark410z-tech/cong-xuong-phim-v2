@@ -34,11 +34,11 @@ jobs:
           async function dsModel(p, key) {
             if (p === 'openrouter') return ['openrouter/free'];
             const r = await fetch(NCC[p] + '/models', { headers: { Authorization: 'Bearer ' + key } });
-            if (!r.ok) return [];
+            if (!r.ok) { console.log('Loi khoa', p, r.status); return []; }
             const ids = (await r.json()).data.map(m => m.id.replace('models/', ''));
-            const hop = p === 'gemini' ? ids.filter(i => /^gemini.*flash/.test(i) && !/image|tts|audio|live|embed/.test(i)).sort().reverse().sort((a, b) => /lite/.test(a) - /lite/.test(b))
+            const hop = p === 'gemini' ? ids.filter(i => /^gemini-(\d|flash)/.test(i) && /flash/.test(i) && !/omni|image|tts|audio|live|embed/.test(i)).sort().reverse().sort((a, b) => /lite/.test(a) - /lite/.test(b))
               : ids.filter(i => /gpt-oss-120b|llama.*70b|qwen|kimi/.test(i) && !/guard|whisper/.test(i));
-            return hop.slice(0, 4);
+            return hop.slice(0, 6);
           }
           async function ai(prompt, thuTu, json) {
             for (let lan = 0; lan < 2; lan++) {
@@ -69,10 +69,10 @@ jobs:
             const nguon = ['gemini', 'groq', 'openrouter'];
             const nen = `SỔ TAY: ${soTay}\n${loai} CẦN CHẤM:\n${noiDung.slice(0, 14000)}\n${luat} Có lỗi nặng thì tối đa 3 điểm. Thang 5, chỉ ra lỗi cụ thể. Chỉ trả JSON {"diem":3.5,"nhan_xet":"..."}`;
             const v1 = [], ds = [];
-            for (let i = 0; i < 3; i++) v1.push(await ai(`Bạn là giám khảo "${vai[i]}". ${nen}`, vong(nguon[i]).filter(n => !v1.some(x => x.p === n)), true));
+            for (let i = 0; i < 3; i++) v1.push(await ai(`Bạn là giám khảo "${vai[i]}". ${nen}`, vong(nguon[i]).sort((a, b) => v1.some(x => x.p === a) - v1.some(x => x.p === b)), true));
             const y = v1.map((x, i) => `${vai[i]} (${x.j.diem}): ${x.j.nhan_xet}`).join('\n');
             for (let i = 0; i < 3; i++) {
-              const c = await ai(`Bạn là giám khảo "${vai[i]}". Nhận xét của hội đồng:\n${y}\nPhản biện chéo rồi chốt điểm, không nâng điểm chỉ vì người khác cho cao.\n${nen}`, [v1[i].p], true);
+              const c = await ai(`Bạn là giám khảo "${vai[i]}". Nhận xét của hội đồng:\n${y}\nPhản biện chéo rồi chốt điểm, không nâng điểm chỉ vì người khác cho cao.\n${nen}`, vong(v1[i].p), true);
               ds.push({ vai: vai[i], diem: Math.max(0, Math.min(5, Number(c.j.diem) || 0)), nhan_xet: String(c.j.nhan_xet), model: c.model, v1: Number(v1[i].j.diem) });
             }
             const phieu = ds.filter(x => x.diem > 3 && x.v1 > 3).length;
