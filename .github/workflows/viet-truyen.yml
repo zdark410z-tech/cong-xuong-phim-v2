@@ -100,8 +100,12 @@ jobs:
           while (Date.now() - batDau < 40 * 60000) {
             try {
               const ds = await db(`episodes?series_id=eq.${SID}&select=*&order=chapter_no`);
-              let ch = ds.find(x => x.sua) || ds.find(x => x.chapter_no <= DEN && (x.truyen_ok === null || (x.truyen_ok && x.kb_ok === null)));
-              const so = ch?.chapter_no ?? (ds.at(-1)?.chapter_no || 0) + 1;
+              const can = x => x.chapter_no <= DEN && (x.truyen_ok === null || (x.truyen_ok && x.kb_ok === null));
+              const cuoi = ds.at(-1)?.chapter_no || 0;
+              // Chương mới (từ 11) làm trước, kịch bản chương 1-10 làm sau cùng
+              let ch = ds.find(x => x.sua) || ds.find(x => x.chapter_no > 10 && can(x));
+              if (!ch && cuoi >= DEN) ch = ds.find(can);
+              const so = ch?.chapter_no ?? cuoi + 1;
               if (!ch && so > DEN) { console.log('Da xong toi chuong', DEN); break; }
               // S1 viết truyện, hoặc S2 biên kịch khi truyện đã đạt
               const p = ch?.truyen_ok && ch.sua !== 'truyen' ? 'kb' : 'truyen', B = BO[p];
@@ -109,7 +113,7 @@ jobs:
               const cu = p === 'kb' ? ch.kich_ban : ch?.raw_text;
               const truoc = ds.filter(x => x.chapter_no < so);
               const de = p === 'truyen'
-                ? `Bạn là tiểu thuyết gia. Viết CHƯƠNG ${so} bằng tiếng Việt, khoảng 1200 đến 1500 chữ, VĂN XUÔI như tiểu thuyết, không viết kiểu kịch bản. Quy định viết theo cảnh trong sổ tay chỉ dành cho khâu biên kịch sau này.\nSỔ TAY: ${soTay}\nCÁC CHƯƠNG TRƯỚC: ${truoc.map(x => x.chapter_no + '. ' + x.title).join('; ')}\nCUỐI CHƯƠNG TRƯỚC: ${(truoc.at(-1)?.raw_text || '').slice(-4000)}\n${cu ? 'BẢN CŨ: ' + cu.slice(0, 8000) : ''}\n${gopCu ? 'SỬA ĐÚNG CÁC LỖI: ' + gopCu : ''}\nDòng đầu chỉ ghi tên chương.`
+                ? `Bạn là tiểu thuyết gia. Viết CHƯƠNG ${so} bằng tiếng Việt, khoảng 1200 đến 1500 chữ, VĂN XUÔI như tiểu thuyết, không viết kiểu kịch bản. Quy định viết theo cảnh trong sổ tay chỉ dành cho khâu biên kịch sau này. Viết đúng sự việc của chương ${so} trong dàn ý sổ tay, không nhảy sang chương sau.\nSỔ TAY: ${soTay}\nCÁC CHƯƠNG TRƯỚC: ${truoc.map(x => x.chapter_no + '. ' + x.title).join('; ')}\nCÁC CHƯƠNG LIỀN TRƯỚC (bắt chước đúng giọng văn, viết nối tiếp): ${truoc.slice(-3).map(x => x.raw_text || '').join('\n\n').slice(-14000)}\n${cu ? 'BẢN CŨ: ' + cu.slice(0, 8000) : ''}\n${gopCu ? 'SỬA ĐÚNG CÁC LỖI: ' + gopCu : ''}\nDòng đầu chỉ ghi tên chương.`
                 : `Bạn là biên kịch phim điện ảnh. Chuyển truyện sau thành kịch bản khoảng 5 phút, 20 đến 30 cảnh. Mỗi cảnh: ĐỊA ĐIỂM, THỜI GIAN, GÓC MÁY, HÀNH ĐỘNG, THOẠI/SFX, visual_prompt (tiếng Anh). Không thêm bớt sự kiện.\nSỔ TAY: ${soTay}\nTRUYỆN:\n${ch.raw_text}\n${cu ? 'BẢN CŨ: ' + cu.slice(0, 8000) : ''}\n${gopCu ? 'SỬA ĐÚNG CÁC LỖI: ' + gopCu : ''}`;
               // Truyện có sẵn và chưa bị ép sửa thì chấm trước, chưa đạt mới sửa
               let bai = p === 'truyen' && cu && !ch.sua ? { t: ch.title + '\n' + cu } : await ai(de, vong('gemini')), hd;
