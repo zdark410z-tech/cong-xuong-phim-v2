@@ -20,8 +20,6 @@ jobs:
           GROQ_KEYS: ${{ secrets.GROQ_KEYS }}
           OPENROUTER_KEYS: ${{ secrets.OPENROUTER_KEYS }}
           BO_TRUYEN: kts_mot_mau
-          # Viết tới chương này rồi dừng (Mùa 1 là 30)
-          DEN_CHUONG: 11
         run: |
           cat > viet.mjs <<'EOF'
           const E = process.env, SID = E.BO_TRUYEN, K = E.SUPABASE_SERVICE_KEY;
@@ -79,6 +77,9 @@ jobs:
           const gop = hd => hd.ds.map(x => x.vai + ': ' + x.nhan_xet).join('\n');
           const bo = o => { const { hoi_dong, ...r } = o || {}; return r; };
 
+          // Số chương cần viết tới được đặt trên web
+          const [bt] = await db(`series?id=eq.${SID}&select=viet_den`), DEN = bt.viet_den;
+
           // 1. SỔ TAY
           let [st] = await db(`bibles?series_id=eq.${SID}&order=created_at.desc&limit=1`);
           if (!st.content_bible.hoi_dong?.dat) {
@@ -105,9 +106,9 @@ jobs:
           const ds = await db(`episodes?series_id=eq.${SID}&select=id,chapter_no,title,status,raw_text,retry_count&order=chapter_no`);
           const diem = await db(`reviews?judge_role=in.("${VAI.map(v => v[0]).join('","')}")&select=episode_id,notes,round&order=created_at`);
           const da = new Set(diem.map(r => r.episode_id));
-          let ch = ds.find(x => x.status === 'SUA' && da.has(x.id)) || ds.find(x => x.chapter_no <= Number(E.DEN_CHUONG) && !da.has(x.id));
+          let ch = ds.find(x => x.status === 'SUA' && da.has(x.id)) || ds.find(x => x.chapter_no <= DEN && !da.has(x.id));
           const so = ch?.chapter_no ?? (ds.at(-1)?.chapter_no || 0) + 1;
-          if (so > Number(E.DEN_CHUONG)) { console.log('Da xong toi chuong', E.DEN_CHUONG); process.exit(0); }
+          if (so > DEN) { console.log('Da xong toi chuong', DEN); process.exit(0); }
           const truoc = ds.filter(x => x.chapter_no < so);
           const de = `Bạn là biên kịch phim điện ảnh. Viết kịch bản CHƯƠNG ${so} bằng tiếng Việt, khoảng 5 phút phim, 20 đến 30 cảnh ngắn.
           Mỗi cảnh ghi: ĐỊA ĐIỂM, THỜI GIAN, GÓC MÁY, HÀNH ĐỘNG, THOẠI/SFX, visual_prompt (tiếng Anh). Không kể chuyện, không tóm tắt.
