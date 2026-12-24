@@ -67,7 +67,8 @@ jobs:
           const vong = p => [p, ...['gemini', 'groq', 'openrouter'].filter(x => x !== p)];
           async function hoiDong(loai, vai, noiDung, soTay, luat) {
             const nguon = ['gemini', 'groq', 'openrouter'];
-            const nen = `SỔ TAY: ${soTay}\n${loai} CẦN CHẤM:\n${noiDung.slice(0, 14000)}\n${luat} Có lỗi nặng thì tối đa 3 điểm. Thang 5, chỉ ra lỗi cụ thể. Chỉ trả JSON {"diem":3.5,"nhan_xet":"..."}`;
+            const gu = 'Bạn là độc giả lão làng đã đọc hàng trăm bộ võng du, chuyên review truyện trước khán giả, rất khắt khe và cũng xét khả năng lên phim. Trừ điểm nặng: đoán trước được diễn biến; nhàm; nhân vật chính được lợi quá dễ; bí mật bị lộ sớm; nhồi quá nhiều sự kiện; hài gượng; cuối chương không khiến người ta muốn đọc tiếp. Điểm trên 3 chỉ khi chính bạn muốn đọc chương sau. Nhận xét phải nêu chỗ nhàm, điều bạn đoán trước được và một cách bẻ lái.';
+            const nen = `${gu}\nSỔ TAY: ${soTay}\n${loai} CẦN CHẤM:\n${noiDung.slice(0, 14000)}\n${luat} Có lỗi nặng thì tối đa 3 điểm. Thang 5, chỉ ra lỗi cụ thể. Chỉ trả JSON {"diem":3.5,"nhan_xet":"..."}`;
             const v1 = [], ds = [];
             for (let i = 0; i < 3; i++) v1.push(await ai(`Bạn là giám khảo "${vai[i]}". ${nen}`, vong(nguon[i]).sort((a, b) => v1.some(x => x.p === a) - v1.some(x => x.p === b)), true));
             const y = v1.map((x, i) => `${vai[i]} (${x.j.diem}): ${x.j.nhan_xet}`).join('\n');
@@ -79,21 +80,22 @@ jobs:
             console.log(loai, ds.map(x => x.vai + ' ' + x.diem + ' ' + x.model).join(' | '), 'phieu', phieu);
             return { dat: phieu >= 2, phieu, ds };
           }
-          // Số chương cần viết tới được đặt trên web
-          const [bt] = await db(`series?id=eq.${SID}&select=viet_den`), DEN = bt.viet_den;
-          if (!DEN) { console.log('Dang tam dung'); process.exit(0); }
           // S0. SỔ TAY
           let [st] = await db(`bibles?series_id=eq.${SID}&order=created_at.desc&limit=1`);
-          if (!st.content_bible.hoi_dong?.dat) {
+          if (!st.content_bible.hoi_dong) {
             let nd = bo(st.content_bible), hd;
             for (let lan = 0; lan < 3; lan++) {
               hd = await hoiDong('SỔ TAY TRUYỆN', ['Cốt truyện', 'Nhân vật', 'Nhất quán'], JSON.stringify(nd), 'Cần hấp dẫn, nhất quán, có điểm kết Mùa 1', 'Sổ tay là tài liệu thiết kế, viết văn xuôi là đúng.');
               if (hd.dat || lan === 2) break;
               nd = (await ai(`Sửa sổ tay theo góp ý, giữ nhân vật chính, quy mô và nút thắt.\n${JSON.stringify(nd)}\nGÓP Ý:\n${gop(hd)}\nChỉ trả JSON.`, vong('gemini'), true)).j;
             }
-            [st] = await db('bibles', 'POST', { series_id: SID, version: 'v' + Date.now(), content_bible: { ...nd, hoi_dong: hd }, visual_bible: st.visual_bible, locked: hd.dat });
-            if (!hd.dat) { console.log('So tay chua dat'); process.exit(0); }
+            [st] = await db('bibles', 'POST', { series_id: SID, version: 'v' + Date.now(), content_bible: { ...nd, hoi_dong: hd }, visual_bible: st.visual_bible, locked: false });
+            console.log('Da cham so tay', hd.dat ? 'DAT' : 'CHUA DAT', '- cho nguoi doc duyet'); process.exit(0);
           }
+          if (!st.content_bible.nguoi_doc_duyet) { console.log('Cho nguoi doc duyet so tay'); process.exit(0); }
+          // Số chương cần viết tới được đặt trên web
+          const [bt] = await db(`series?id=eq.${SID}&select=viet_den`), DEN = bt.viet_den;
+          if (!DEN) { console.log('Dang tam dung'); process.exit(0); }
           const soTay = JSON.stringify([bo(st.content_bible), st.visual_bible]);
           
           const batDau = Date.now(); let daLam = 0;
