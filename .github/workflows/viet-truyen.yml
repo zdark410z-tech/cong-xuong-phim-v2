@@ -1,30 +1,33 @@
 name: Viet Truyen Tu Dong
 on:
   schedule:
-    - cron: '30 */6 * * *'
+    - cron: '30 * * * *'
   workflow_dispatch:
 concurrency: viet-truyen
 jobs:
   viet:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Viet chuong moi
+      - name: Hoi dong cham va viet
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           GEMINI_KEYS: ${{ secrets.GEMINI_KEYS }}
           GROQ_KEYS: ${{ secrets.GROQ_KEYS }}
           OPENROUTER_KEYS: ${{ secrets.OPENROUTER_KEYS }}
-          BAM_TAY: ${{ github.event_name == 'workflow_dispatch' }}
           BO_TRUYEN: kts_mot_mau
+          # Viết tới chương này rồi dừng (Mùa 1 là 30)
+          DEN_CHUONG: 11
         run: |
           cat > viet.mjs <<'EOF'
           const E = process.env, SID = E.BO_TRUYEN, K = E.SUPABASE_SERVICE_KEY;
-          async function db(path, body) {
-            const r = await fetch(E.SUPABASE_URL + '/rest/v1/' + path, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
+          const ngu = ms => new Promise(r => setTimeout(r, ms));
+          async function db(path, method = 'GET', body) {
+            const r = await fetch(E.SUPABASE_URL + '/rest/v1/' + path, { method, body: body && JSON.stringify(body),
               headers: { apikey: K, Authorization: 'Bearer ' + K, 'Content-Type': 'application/json', Prefer: 'return=representation' } });
             if (!r.ok) throw new Error('Supabase ' + r.status + ' ' + await r.text());
             return r.json();
@@ -39,41 +42,97 @@ jobs:
               : ids.filter(i => /gpt-oss-120b|llama.*70b|qwen|kimi/.test(i) && !/guard|whisper/.test(i));
             return hop.slice(0, 4);
           }
-          async function ai(prompt, thuTu) {
-            for (const p of thuTu) {
-              for (const key of (E[p.toUpperCase() + '_KEYS'] || '').split(/[,\n]/).map(x => x.trim()).filter(Boolean)) {
-                for (const model of await dsModel(p, key)) {
-                  const r = await fetch(NCC[p] + '/chat/completions', { method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }] }) });
-                  const t = r.ok && (await r.json()).choices?.[0]?.message?.content;
-                  if (t) { console.log('Dung', p, model); return { t, p, model }; }
-                  console.log('Loi', p, model, r.status);
+          async function ai(prompt, thuTu, json) {
+            for (let lan = 0; lan < 2; lan++) {
+              for (const p of thuTu) {
+                for (const key of (E[p.toUpperCase() + '_KEYS'] || '').split(/[,\n]/).map(x => x.trim()).filter(Boolean)) {
+                  for (const model of await dsModel(p, key)) {
+                    const r = await fetch(NCC[p] + '/chat/completions', { method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }] }) });
+                    const t = r.ok && (await r.json()).choices?.[0]?.message?.content;
+                    if (!t) { console.log('Loi', p, model, r.status); continue; }
+                    if (!json) return { t, p, model };
+                    try { return { j: JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)), p, model }; } catch { console.log('Sai dinh dang', model); }
+                  }
                 }
               }
+              await ngu(60000);
             }
             throw new Error('Het khoa hoac het han muc');
           }
-          const ds = await db(`episodes?series_id=eq.${SID}&select=chapter_no,title,status,raw_text&order=chapter_no.desc`);
-          if (E.BAM_TAY !== 'true' && ds.filter(x => x.status === 'RAW').length >= 2) { console.log('Con chuong cho xu ly, chua viet them'); process.exit(0); }
-          const [sotay] = await db(`bibles?series_id=eq.${SID}&order=created_at.desc&limit=1`);
-          const so = (ds[0]?.chapter_no || 0) + 1;
-          const de = `Bạn là tiểu thuyết gia. Viết CHƯƠNG ${so} bằng tiếng Việt, khoảng 1200 đến 1500 chữ, giàu hình ảnh điện ảnh, nhiều hành động, ít độc thoại.
-          SỔ TAY GỐC: ${JSON.stringify([sotay?.content_bible, sotay?.visual_bible])}
-          CÁC CHƯƠNG TRƯỚC: ${ds.slice(0, 30).reverse().map(x => x.chapter_no + '. ' + x.title).join('; ')}
-          HAI CHƯƠNG GẦN NHẤT: ${ds.slice(0, 2).reverse().map(x => (x.raw_text || '').slice(0, 7000)).join('\n---\n')}
-          Viết tiếp liền mạch, không lặp lại. Dòng đầu chỉ ghi tên chương, sau đó là nội dung.`;
-          let bai = await ai(de, ['gemini', 'groq', 'openrouter']);
-          const khac = ['groq', 'openrouter', 'gemini'].filter(p => p !== bai.p).concat(bai.p);
-          async function cham(t) {
-            const c = await ai(`Chấm chương truyện theo thang 5 về độ hấp dẫn, khớp sổ tay, không sao chép tác phẩm khác. SỔ TAY: ${JSON.stringify(sotay?.content_bible)}\nCHƯƠNG: ${t}\nChỉ trả JSON {"diem":4,"gop_y":"lỗi cụ thể"}`, khac);
-            try { return { ...JSON.parse(c.t.match(/\{[\s\S]*\}/)[0]), model: c.model }; } catch { return { diem: null, gop_y: 'Không đọc được điểm', model: c.model }; }
+          const VAI = [['Cốt truyện', 'gemini'], ['Khớp sổ tay', 'groq'], ['Nhịp điện ảnh', 'openrouter']];
+          const vong = p => [p, ...['gemini', 'groq', 'openrouter'].filter(x => x !== p)];
+          // Ba nguồn AI khác nhau. Phiếu đạt: trên 3 điểm ở cả vòng chấm riêng và vòng chấm chéo. Cần ít nhất 2/3 phiếu.
+          async function hoiDong(loai, noiDung, soTay) {
+            const nen = `SỔ TAY: ${soTay}\n${loai} CẦN CHẤM:\n${noiDung.slice(0, 14000)}\nThang 5. Chấm nghiêm, chỉ ra lỗi cụ thể. Có MỘT trong các lỗi sau thì tối đa 3 điểm: sai luật 1 máu; công trình thiếu chi phí, thời gian dựng hoặc điểm yếu; (với chương) đổi sang văn kể chuyện/tóm tắt; dùng tiếng khác tiếng Việt ngoài visual_prompt; sao chép tác phẩm khác. Không nâng điểm chỉ vì giám khảo khác cho cao. Chỉ trả JSON {"diem":3.5,"nhan_xet":"..."}`;
+            const v1 = [], v2 = [];
+            for (const [vai, p] of VAI) v1.push({ vai, ...(await ai(`Bạn là giám khảo "${vai}". ${nen}`, vong(p).filter(n => !v1.some(x => x.p === n)), true)) });
+            const y = v1.map(x => `${x.vai} (${x.j.diem}): ${x.j.nhan_xet}`).join('\n');
+            for (const [i, [vai]] of VAI.entries()) {
+              const c = await ai(`Bạn là giám khảo "${vai}". Đây là nhận xét của cả hội đồng:\n${y}\nPhản biện chéo rồi chấm điểm chốt của bạn.\n${nen}`, [v1[i].p], true);
+              v2.push({ vai, diem: Math.max(0, Math.min(5, Number(c.j.diem) || 0)), nhan_xet: String(c.j.nhan_xet), model: c.model });
+            }
+            const phieu = v2.filter((x, i) => x.diem > 3 && Number(v1[i].j.diem) > 3).length;
+            console.log(loai, v2.map(x => x.vai + ' ' + x.diem + ' ' + x.model).join(' | '), 'phieu dat', phieu);
+            return { dat: phieu >= 2, phieu, ds: v2 };
           }
-          let nx = await cham(bai.t);
-          if (nx.diem !== null && nx.diem <= 3) { bai = await ai(`${de}\nBản nháp: ${bai.t}\nSửa đúng các lỗi: ${nx.gop_y}`, ['gemini', 'groq', 'openrouter']); nx = await cham(bai.t); }
+          const gop = hd => hd.ds.map(x => x.vai + ': ' + x.nhan_xet).join('\n');
+          const bo = o => { const { hoi_dong, ...r } = o || {}; return r; };
+
+          // 1. SỔ TAY
+          let [st] = await db(`bibles?series_id=eq.${SID}&order=created_at.desc&limit=1`);
+          if (!st.content_bible.hoi_dong?.dat) {
+            let nd = bo(st.content_bible), hd;
+            for (let lan = 0; lan < 3; lan++) {
+              hd = await hoiDong('SỔ TAY TRUYỆN', JSON.stringify(nd), 'Cần hấp dẫn, nhất quán, có luật thế giới, nhân vật, mạch dài và điểm kết Mùa 1');
+              if (hd.dat || lan === 2) break;
+              const s = await ai(`Sửa sổ tay truyện theo góp ý, giữ nguyên tên, quy mô, nhân vật chính và các nút thắt đã chốt.\n${JSON.stringify(nd)}\nGÓP Ý:\n${gop(hd)}\nChỉ trả JSON sổ tay đầy đủ.`, vong('gemini'), true);
+              nd = s.j;
+            }
+            const content_bible = { ...nd, hoi_dong: hd };
+            if (JSON.stringify(nd) === JSON.stringify(bo(st.content_bible))) await db('bibles?id=eq.' + st.id, 'PATCH', { content_bible });
+            else [st] = await db('bibles', 'POST', { series_id: SID, version: 'v' + Date.now(), content_bible, visual_bible: st.visual_bible, locked: hd.dat });
+            if (!hd.dat) { console.log('So tay chua dat, chua viet chuong'); process.exit(0); }
+            st.content_bible = content_bible;
+          }
+          const soTay = JSON.stringify([bo(st.content_bible), st.visual_bible]);
+
+          // Viết liên tiếp trong 40 phút hoặc tới khi hết hạn mức
+          const batDau = Date.now(); let daViet = 0;
+          while (Date.now() - batDau < 40 * 60000) {
+          try {
+          // 2. CHƯƠNG: chương bị ép sửa trước, rồi chương nhỏ nhất chưa được hội đồng chấm
+          const ds = await db(`episodes?series_id=eq.${SID}&select=id,chapter_no,title,status,raw_text,retry_count&order=chapter_no`);
+          const diem = await db(`reviews?judge_role=in.("${VAI.map(v => v[0]).join('","')}")&select=episode_id,notes,round&order=created_at`);
+          const da = new Set(diem.map(r => r.episode_id));
+          let ch = ds.find(x => x.status === 'SUA' && da.has(x.id)) || ds.find(x => x.chapter_no <= Number(E.DEN_CHUONG) && !da.has(x.id));
+          const so = ch?.chapter_no ?? (ds.at(-1)?.chapter_no || 0) + 1;
+          if (so > Number(E.DEN_CHUONG)) { console.log('Da xong toi chuong', E.DEN_CHUONG); process.exit(0); }
+          const truoc = ds.filter(x => x.chapter_no < so);
+          const de = `Bạn là biên kịch phim điện ảnh. Viết kịch bản CHƯƠNG ${so} bằng tiếng Việt, khoảng 5 phút phim, 20 đến 30 cảnh ngắn.
+          Mỗi cảnh ghi: ĐỊA ĐIỂM, THỜI GIAN, GÓC MÁY, HÀNH ĐỘNG, THOẠI/SFX, visual_prompt (tiếng Anh). Không kể chuyện, không tóm tắt.
+          SỔ TAY: ${soTay}
+          TÊN CÁC CHƯƠNG TRƯỚC: ${truoc.map(x => x.chapter_no + '. ' + x.title).join('; ')}
+          CHƯƠNG LIỀN TRƯỚC: ${(truoc.at(-1)?.raw_text || '').slice(-5000)}
+          ${ch?.raw_text ? 'BẢN CŨ (giữ sự kiện hợp sổ tay, viết lại đúng dạng cảnh): ' + ch.raw_text.slice(0, 6000) : ''}
+          ${ch ? 'GÓP Ý CẦN SỬA: ' + diem.filter(r => r.episode_id === ch.id).slice(-3).map(r => r.notes).join('; ') : ''}
+          Dòng đầu chỉ ghi tên chương, sau đó là kịch bản.`;
+          let bai = await ai(de, vong('gemini')), hd, soVong = 0;
+          for (;;) {
+            hd = await hoiDong('CHƯƠNG ' + so, bai.t, soTay);
+            if (hd.dat || ++soVong > 2) break;
+            bai = await ai(`${de}\nBản nháp: ${bai.t}\nSửa đúng các lỗi:\n${gop(hd)}`, vong('gemini'));
+          }
           const dong = bai.t.trim().split('\n');
           const ten = dong[0].replace(/^[#*\s]*(Chương\s*\d+\s*[:.-]?)?\s*/i, '').replace(/\*/g, '').slice(0, 100) || 'Chương ' + so;
-          const [moi] = await db('episodes', { series_id: SID, chapter_no: so, episode_no: Math.ceil(so / 10), title: ten, raw_text: dong.slice(1).join('\n').trim(), status: 'RAW' });
-          if (nx.diem !== null) await db('reviews', { episode_id: moi.id, round: 1, judge_role: 'Biên tập truyện', judge_model: nx.model, score: Math.min(5, Number(nx.diem)), notes: String(nx.gop_y) });
-          console.log('Da viet chuong', so, ten, 'diem', nx.diem);
+          const lanCham = (ch?.retry_count || 0) + 1;
+          const moi = { title: ten, raw_text: dong.slice(1).join('\n').trim(), scenes_json: null, status: hd.dat ? 'APPROVED' : 'HOLD', retry_count: lanCham };
+          if (ch) await db('episodes?id=eq.' + ch.id, 'PATCH', moi);
+          else [ch] = await db('episodes', 'POST', { ...moi, series_id: SID, chapter_no: so, episode_no: Math.ceil(so / 10) });
+          await db('reviews', 'POST', hd.ds.map(x => ({ episode_id: ch.id, round: lanCham, judge_role: x.vai, judge_model: x.model, score: x.diem, verdict: x.diem > 3 ? 'ĐẠT' : 'SỬA', notes: x.nhan_xet })));
+          console.log('Xong chuong', so, hd.dat ? 'DAT' : 'CHO DUYET');
+          daViet++;
+          } catch (e) { if (!daViet) throw e; console.log('Tam nghi sau', daViet, 'chuong:', e.message); break; }
+          }
           EOF
           node viet.mjs
