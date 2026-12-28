@@ -40,13 +40,23 @@ jobs:
               : ids.filter(i => /gpt-oss-120b|llama.*70b|qwen|kimi/.test(i) && !/guard|whisper/.test(i));
             return hop.slice(0, 6);
           }
+          let MAU = '', MAU_NGAN = '';
+          function datMau(ds, so) {
+            const bai = x => 'CHƯƠNG ' + x.chapter_no + ': ' + x.title + '\n' + x.raw_text;
+            const goc = ds.filter(x => x.chapter_no <= 10 && x.raw_text);
+            const gan = ds.filter(x => x.chapter_no > 10 && x.chapter_no < so && x.raw_text).slice(-5);
+            MAU = `\nTRUYỆN GỐC CỦA NGƯỜI ĐỌC (chuẩn về giọng văn, nhân vật, nhịp kể; học theo và không được mâu thuẫn):\n${goc.map(bai).join('\n\n')}\n${gan.length ? 'CÁC CHƯƠNG GẦN NHẤT:\n' + gan.map(bai).join('\n\n') : ''}\nHẾT TRUYỆN MẪU\n`;
+            // Groq giới hạn độ dài nên chỉ nhận trích đoạn
+            const cuoi = gan.at(-1) || goc.at(-1);
+            MAU_NGAN = `\nTRÍCH VĂN MẪU: ${(goc[0]?.raw_text || '').slice(0, 2000)}\nĐOẠN CUỐI CHƯƠNG TRƯỚC: ${(cuoi?.raw_text || '').slice(-2500)}\n`;
+          }
           async function ai(prompt, thuTu, json) {
             for (let lan = 0; lan < 2; lan++) {
               for (const p of thuTu) {
                 for (const key of (E[p.toUpperCase() + '_KEYS'] || '').split(/[,\n]/).map(x => x.trim()).filter(Boolean)) {
                   for (const model of await dsModel(p, key)) {
                     const r = await fetch(NCC[p] + '/chat/completions', { method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }] }) });
+                      body: JSON.stringify({ model, messages: [{ role: 'user', content: p === 'groq' && MAU ? prompt.split(MAU).join(MAU_NGAN) : prompt }] }) });
                     const t = r.ok && (await r.json()).choices?.[0]?.message?.content;
                     if (!t) { console.log('Loi', p, model, r.status); continue; }
                     if (!json) return { t, p, model };
@@ -68,7 +78,8 @@ jobs:
           async function hoiDong(loai, vai, noiDung, soTay, luat) {
             const nguon = ['gemini', 'groq', 'openrouter'];
             const gu = 'Bạn là độc giả lão làng đã đọc hàng trăm bộ võng du, chuyên review truyện trước khán giả, rất khắt khe và cũng xét khả năng lên phim. Trừ điểm nặng: đoán trước được diễn biến; nhàm; nhân vật chính được lợi quá dễ; bí mật bị lộ sớm; nhồi quá nhiều sự kiện; hài gượng; cuối chương không khiến người ta muốn đọc tiếp. Điểm trên 3 chỉ khi chính bạn muốn đọc chương sau. Nhận xét phải nêu chỗ nhàm, điều bạn đoán trước được và một cách bẻ lái.';
-            const nen = `${gu}\nSỔ TAY: ${soTay}\n${loai} CẦN CHẤM:\n${noiDung.slice(0, 14000)}\n${luat} Có lỗi nặng thì tối đa 3 điểm. Thang 5, chỉ ra lỗi cụ thể. Chỉ trả JSON {"diem":3.5,"nhan_xet":"..."}`;
+            const guKb = 'Bạn là đạo diễn khó tính. Chấm CHẤT LƯỢNG CHUYỂN THỂ: bám sát truyện gốc, đủ mục, hình ảnh quay được, nhịp cảnh hấp dẫn, nhân vật nhất quán. Cốt truyện đã được duyệt: không trừ điểm vì diễn biến đoán trước được, vì bí mật hay phần thưởng có sẵn trong truyện gốc, và không đề xuất đổi cốt truyện.';
+            const nen = `${loai.startsWith('BIÊN') ? guKb : gu}\nSỔ TAY: ${soTay}${MAU}\n${loai} CẦN CHẤM:\n${noiDung.slice(0, 60000)}\n${luat} Có lỗi nặng thì tối đa 3 điểm. Thang 5, chỉ ra lỗi cụ thể. Chỉ trả JSON {"diem":3.5,"nhan_xet":"..."}`;
             const v1 = [], ds = [];
             for (let i = 0; i < 3; i++) v1.push(await ai(`Bạn là giám khảo "${vai[i]}". ${nen}`, vong(nguon[i]).sort((a, b) => v1.some(x => x.p === a) - v1.some(x => x.p === b)), true));
             const y = v1.map((x, i) => `${vai[i]} (${x.j.diem}): ${x.j.nhan_xet}`).join('\n');
@@ -83,6 +94,7 @@ jobs:
           // S0. SỔ TAY
           let [st] = await db(`bibles?series_id=eq.${SID}&order=created_at.desc&limit=1`);
           if (!st.content_bible.hoi_dong) {
+            datMau(await db(`episodes?series_id=eq.${SID}&select=chapter_no,title,raw_text&order=chapter_no`), 999);
             let nd = bo(st.content_bible), hd;
             for (let lan = 0; lan < 3; lan++) {
               hd = await hoiDong('SỔ TAY TRUYỆN', ['Cốt truyện', 'Nhân vật', 'Nhất quán'], JSON.stringify(nd), 'Cần hấp dẫn, nhất quán, có điểm kết Mùa 1', 'Sổ tay là tài liệu thiết kế, viết văn xuôi là đúng.');
@@ -114,13 +126,14 @@ jobs:
               const gopCu = ch ? (await db(`reviews?episode_id=eq.${ch.id}&order=created_at.desc&limit=3`)).filter(r => r.judge_role.startsWith(B.ten)).map(r => r.notes).join('; ') : '';
               const cu = p === 'kb' ? ch.kich_ban : ch?.raw_text;
               const truoc = ds.filter(x => x.chapter_no < so);
+              datMau(ds, so);
               const de = p === 'truyen'
-                ? `Bạn là tiểu thuyết gia. Viết CHƯƠNG ${so} bằng tiếng Việt, khoảng 1200 đến 1500 chữ, VĂN XUÔI như tiểu thuyết, không viết kiểu kịch bản. Quy định viết theo cảnh trong sổ tay chỉ dành cho khâu biên kịch sau này. Viết đúng sự việc của chương ${so} trong dàn ý sổ tay, không nhảy sang chương sau.\nSỔ TAY: ${soTay}\nCÁC CHƯƠNG TRƯỚC: ${truoc.map(x => x.chapter_no + '. ' + x.title).join('; ')}\nCÁC CHƯƠNG LIỀN TRƯỚC (bắt chước đúng giọng văn, viết nối tiếp): ${truoc.slice(-3).map(x => x.raw_text || '').join('\n\n').slice(-14000)}\n${cu ? 'BẢN CŨ: ' + cu.slice(0, 8000) : ''}\n${gopCu ? 'SỬA ĐÚNG CÁC LỖI: ' + gopCu : ''}\nDòng đầu chỉ ghi tên chương.`
-                : `Bạn là biên kịch phim điện ảnh. Chuyển truyện sau thành kịch bản khoảng 5 phút, 20 đến 30 cảnh. Mỗi cảnh: ĐỊA ĐIỂM, THỜI GIAN, GÓC MÁY, HÀNH ĐỘNG, THOẠI/SFX, visual_prompt (tiếng Anh). Không thêm bớt sự kiện.\nSỔ TAY: ${soTay}\nTRUYỆN:\n${ch.raw_text}\n${cu ? 'BẢN CŨ: ' + cu.slice(0, 8000) : ''}\n${gopCu ? 'SỬA ĐÚNG CÁC LỖI: ' + gopCu : ''}`;
+                ? `Bạn là tiểu thuyết gia. Viết CHƯƠNG ${so} bằng tiếng Việt, khoảng 1200 đến 1500 chữ, VĂN XUÔI như tiểu thuyết, không viết kiểu kịch bản. Quy định viết theo cảnh trong sổ tay chỉ dành cho khâu biên kịch sau này. Viết đúng sự việc của chương ${so} trong dàn ý sổ tay, không nhảy sang chương sau.\nSỔ TAY: ${soTay}\nCÁC CHƯƠNG TRƯỚC: ${truoc.map(x => x.chapter_no + '. ' + x.title).join('; ')}\n${MAU}Viết nối tiếp chương liền trước, đúng giọng văn truyện gốc, không chép lại câu chữ.\n${cu ? 'BẢN CŨ: ' + cu.slice(0, 8000) : ''}\n${gopCu ? 'SỬA ĐÚNG CÁC LỖI: ' + gopCu : ''}\nDòng đầu chỉ ghi tên chương.`
+                : `Bạn là biên kịch phim điện ảnh. Chuyển truyện sau thành kịch bản khoảng 5 phút, 20 đến 30 cảnh. Mỗi cảnh: ĐỊA ĐIỂM, THỜI GIAN, GÓC MÁY, HÀNH ĐỘNG, THOẠI/SFX, visual_prompt (tiếng Anh). Không thêm bớt sự kiện.\nSỔ TAY: ${soTay}${MAU}\nTRUYỆN:\n${ch.raw_text}\n${cu ? 'BẢN CŨ: ' + cu.slice(0, 8000) : ''}\n${gopCu ? 'SỬA ĐÚNG CÁC LỖI: ' + gopCu : ''}`;
               // Truyện có sẵn và chưa bị ép sửa thì chấm trước, chưa đạt mới sửa
-              let bai = p === 'truyen' && cu && !ch.sua ? { t: ch.title + '\n' + cu } : await ai(de, vong('gemini')), hd;
+              let bai = cu && !ch.sua ? { t: p === 'truyen' ? ch.title + '\n' + cu : cu } : await ai(de, vong('gemini')), hd;
               for (let lan = 0; ; lan++) {
-                hd = await hoiDong(B.ten.toUpperCase() + ' CHƯƠNG ' + so, B.vai, bai.t, soTay, B.luat);
+                hd = await hoiDong(B.ten.toUpperCase() + ' CHƯƠNG ' + so, B.vai, bai.t, soTay, p === 'kb' ? B.luat + '\nTRUYỆN GỐC CỦA CHƯƠNG NÀY (đối chiếu):\n' + ch.raw_text : B.luat);
                 if (hd.dat || lan === 2) break;
                 bai = await ai(`${de}\nBẢN NHÁP: ${bai.t}\nSỬA ĐÚNG CÁC LỖI:\n${gop(hd)}`, vong('gemini'));
               }
