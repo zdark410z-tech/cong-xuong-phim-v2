@@ -19,6 +19,7 @@ jobs:
           GEMINI_KEYS: ${{ secrets.GEMINI_KEYS }}
           GROQ_KEYS: ${{ secrets.GROQ_KEYS }}
           OPENROUTER_KEYS: ${{ secrets.OPENROUTER_KEYS }}
+          AGNES_KEYS: ${{ secrets.AGNES_KEYS }}
           BO_TRUYEN: kts_mot_mau
         run: |
           cat > viet.mjs <<'EOF'
@@ -30,9 +31,10 @@ jobs:
             if (!r.ok) throw new Error('Supabase ' + r.status + ' ' + await r.text());
             return r.json();
           }
-          const NCC = { gemini: 'https://generativelanguage.googleapis.com/v1beta/openai', groq: 'https://api.groq.com/openai/v1', openrouter: 'https://openrouter.ai/api/v1' };
+          const NCC = { gemini: 'https://generativelanguage.googleapis.com/v1beta/openai', groq: 'https://api.groq.com/openai/v1', openrouter: 'https://openrouter.ai/api/v1', agnes: 'https://apihub.agnes-ai.com/v1' };
           async function dsModel(p, key) {
             if (p === 'openrouter') return ['openrouter/free'];
+            if (p === 'agnes') return ['agnes-2.0-flash'];
             const r = await fetch(NCC[p] + '/models', { headers: { Authorization: 'Bearer ' + key } });
             if (!r.ok) { console.log('Loi khoa', p, r.status); return []; }
             const ids = (await r.json()).data.map(m => m.id.replace('models/', ''));
@@ -74,7 +76,7 @@ jobs:
           };
           const gop = hd => hd.ds.map(x => x.vai + ': ' + x.nhan_xet).join('\n');
           const bo = o => { const { hoi_dong, quy_dinh_cham, ...r } = o || {}; return r; };
-          const vong = p => [p, ...['gemini', 'groq', 'openrouter'].filter(x => x !== p)];
+          const vong = p => [p, ...['gemini', 'groq', 'openrouter', 'agnes'].filter(x => x !== p)];
           async function hoiDong(loai, vai, noiDung, soTay, luat) {
             const nguon = ['gemini', 'groq', 'openrouter'];
             const gu = 'Bạn là độc giả lão làng đã đọc hàng trăm bộ võng du, chuyên review truyện trước khán giả, rất khắt khe và cũng xét khả năng lên phim. Trừ điểm nặng: đoán trước được diễn biến; nhàm; nhân vật chính được lợi quá dễ; bí mật bị lộ sớm; nhồi quá nhiều sự kiện; hài gượng; cuối chương không khiến người ta muốn đọc tiếp. Điểm trên 3 chỉ khi chính bạn muốn đọc chương sau. Nhận xét phải nêu chỗ nhàm, điều bạn đoán trước được và một cách bẻ lái.';
@@ -99,7 +101,7 @@ jobs:
             for (let lan = 0; lan < 3; lan++) {
               hd = await hoiDong('SỔ TAY TRUYỆN', ['Cốt truyện', 'Nhân vật', 'Nhất quán'], JSON.stringify(nd), 'Cần hấp dẫn, nhất quán, có điểm kết Mùa 1', 'Sổ tay là tài liệu thiết kế, viết văn xuôi là đúng.');
               if (hd.dat || lan === 2) break;
-              nd = (await ai(`Sửa sổ tay theo góp ý, giữ nhân vật chính, quy mô và nút thắt.\n${JSON.stringify(nd)}\nGÓP Ý:\n${gop(hd)}\nChỉ trả JSON.`, vong('gemini'), true)).j;
+              nd = (await ai(`Sửa sổ tay theo góp ý, giữ nhân vật chính, quy mô và nút thắt.\n${JSON.stringify(nd)}\nGÓP Ý:\n${gop(hd)}\nChỉ trả JSON.`, vong('agnes'), true)).j;
             }
             [st] = await db('bibles', 'POST', { series_id: SID, version: 'v' + Date.now(), content_bible: { ...nd, hoi_dong: hd }, visual_bible: st.visual_bible, locked: false });
             console.log('Da cham so tay', hd.dat ? 'DAT' : 'CHUA DAT', '- cho nguoi doc duyet'); process.exit(0);
@@ -131,11 +133,11 @@ jobs:
                 ? `Bạn là tiểu thuyết gia. Viết CHƯƠNG ${so} bằng tiếng Việt, khoảng 1200 đến 1500 chữ, VĂN XUÔI như tiểu thuyết, không viết kiểu kịch bản. Quy định viết theo cảnh trong sổ tay chỉ dành cho khâu biên kịch sau này. Viết đúng sự việc của chương ${so} trong dàn ý sổ tay, không nhảy sang chương sau.\nSỔ TAY: ${soTay}\nCÁC CHƯƠNG TRƯỚC: ${truoc.map(x => x.chapter_no + '. ' + x.title).join('; ')}\n${MAU}Viết nối tiếp chương liền trước, đúng giọng văn truyện gốc, không chép lại câu chữ.\n${cu ? 'BẢN CŨ: ' + cu.slice(0, 8000) : ''}\n${gopCu ? 'SỬA ĐÚNG CÁC LỖI: ' + gopCu : ''}\nDòng đầu chỉ ghi tên chương.`
                 : `Bạn là biên kịch phim điện ảnh. Chuyển truyện sau thành kịch bản khoảng 5 phút, 20 đến 30 cảnh. Mỗi cảnh: ĐỊA ĐIỂM, THỜI GIAN, GÓC MÁY, HÀNH ĐỘNG, THOẠI/SFX, visual_prompt (tiếng Anh). Không thêm bớt sự kiện.\nSỔ TAY: ${soTay}${MAU}\nTRUYỆN:\n${ch.raw_text}\n${cu ? 'BẢN CŨ: ' + cu.slice(0, 8000) : ''}\n${gopCu ? 'SỬA ĐÚNG CÁC LỖI: ' + gopCu : ''}`;
               // Truyện có sẵn và chưa bị ép sửa thì chấm trước, chưa đạt mới sửa
-              let bai = cu && !ch.sua ? { t: p === 'truyen' ? ch.title + '\n' + cu : cu } : await ai(de, vong('gemini')), hd;
+              let bai = cu && !ch.sua ? { t: p === 'truyen' ? ch.title + '\n' + cu : cu } : await ai(de, vong('agnes')), hd;
               for (let lan = 0; ; lan++) {
                 hd = await hoiDong(B.ten.toUpperCase() + ' CHƯƠNG ' + so, B.vai, bai.t, soTay, p === 'kb' ? B.luat + '\nTRUYỆN GỐC CỦA CHƯƠNG NÀY (đối chiếu):\n' + ch.raw_text : B.luat);
                 if (hd.dat || lan === 2) break;
-                bai = await ai(`${de}\nBẢN NHÁP: ${bai.t}\nSỬA ĐÚNG CÁC LỖI:\n${gop(hd)}`, vong('gemini'));
+                bai = await ai(`${de}\nBẢN NHÁP: ${bai.t}\nSỬA ĐÚNG CÁC LỖI:\n${gop(hd)}`, vong('agnes'));
               }
               const vongMoi = (ch?.retry_count || 0) + 1;
               let moi;
