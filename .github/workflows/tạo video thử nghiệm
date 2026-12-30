@@ -1,0 +1,87 @@
+name: Tao Video Agnes
+on:
+  workflow_dispatch:
+    inputs:
+      chuong:
+        description: 'Chương số mấy (đã có kịch bản)'
+        required: true
+        default: '1'
+      tu_canh:
+        description: 'Bắt đầu từ cảnh số'
+        default: '1'
+      so_canh:
+        description: 'Tạo mấy cảnh (thử 2 trước)'
+        default: '2'
+concurrency: tao-video
+jobs:
+  video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Tao video
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          AGNES_KEYS: ${{ secrets.AGNES_KEYS }}
+          CHUONG: ${{ inputs.chuong }}
+          TU_CANH: ${{ inputs.tu_canh }}
+          SO_CANH: ${{ inputs.so_canh }}
+        run: |
+          cat > video.mjs <<'JS'
+          import fs from 'node:fs';
+          const E = process.env, K = E.SUPABASE_SERVICE_KEY, M = 'agnes-video-2.5-flash';
+          const key = (E.AGNES_KEYS || '').split(/[,\n]/).map(x => x.trim()).filter(Boolean)[0];
+          if (!key) throw new Error('Thieu AGNES_KEYS');
+          const H = { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' };
+          const ngu = s => new Promise(r => setTimeout(r, s * 1000));
+          const so = Number(E.CHUONG), tu = Math.max(1, Number(E.TU_CANH) || 1), sl = Math.max(1, Number(E.SO_CANH) || 2);
+          const r = await fetch(`${E.SUPABASE_URL}/rest/v1/episodes?series_id=eq.kts_mot_mau&chapter_no=eq.${so}&select=kich_ban`, { headers: { apikey: K, Authorization: 'Bearer ' + K } });
+          if (!r.ok) throw new Error('Supabase ' + r.status);
+          const kb = (await r.json())[0]?.kich_ban;
+          if (!kb) throw new Error('Chuong nay chua co kich ban');
+          const ds = [...kb.matchAll(/visual[_ ]prompt[^:\n]*:[\s*"'`]*([^\n]+)/gi)].map(m => m[1].replace(/[\s*"'`]+$/, ''));
+          console.log('Kich ban co', ds.length, 'canh');
+          const chon = ds.slice(tu - 1, tu - 1 + sl);
+          if (!chon.length) throw new Error('Khong tim thay visual_prompt cho canh da chon');
+          fs.mkdirSync('out', { recursive: true });
+          let xong = 0;
+          for (const [i, prompt] of chon.entries()) {
+            const canh = tu + i;
+            try {
+              let task;
+              for (let lan = 1; lan <= 10 && !task; lan++) {
+                const c = await fetch('https://apihub.agnes-ai.com/v1/videos', { method: 'POST', headers: H,
+                  body: JSON.stringify({ model: M, prompt, mode: 'text', seconds: '8', size: '720P', aspect_ratio: '16:9' }) });
+                if (c.ok) task = await c.json();
+                else if (c.status === 429 || c.status >= 500) { console.log('Canh', canh, 'dang ban', c.status, 'thu lai lan', lan); await ngu(65); }
+                else throw new Error(c.status + ' ' + await c.text());
+              }
+              if (!task) throw new Error('May chu ban qua lau');
+              let kq;
+              for (let lan = 0; lan < 90; lan++) {
+                await ngu(10);
+                const g = await fetch(`https://apihub.agnes-ai.com/agnesapi?video_id=${task.video_id}&model_name=${M}`, { headers: H });
+                if (!g.ok) continue;
+                kq = await g.json();
+                if (kq.status === 'completed' || kq.status === 'failed') break;
+              }
+              if (kq?.status !== 'completed') throw new Error('Khong xong: ' + JSON.stringify(kq?.error || kq?.status));
+              const v = await fetch(kq.url);
+              if (!v.ok) throw new Error('Tai video loi ' + v.status);
+              fs.writeFileSync(`out/chuong${so}-canh${String(canh).padStart(2, '0')}.mp4`, Buffer.from(await v.arrayBuffer()));
+              console.log('XONG canh', canh); xong++;
+            } catch (e) { console.log('LOI canh', canh, e.message); }
+            await ngu(65);
+          }
+          if (!xong) process.exit(1);
+          JS
+          node video.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: video-chuong-${{ inputs.chuong }}
+          path: out/
+          if-no-files-found: ignore
